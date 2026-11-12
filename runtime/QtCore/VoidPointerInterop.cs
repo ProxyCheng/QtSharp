@@ -35,10 +35,12 @@ namespace QtSharp.QtCore
         }
 
         /// <summary>
-        /// The object behind an opaque pointer. A live token resolves to the managed object; a
-        /// pointer that is not ours is looked up in the wrapper cache, and a QObject-derived
-        /// <typeparamref name="T"/> may be wrapped from its meta-object. A released token and an
-        /// unknown pointer return false instead of being dereferenced.
+        /// The object behind an opaque pointer. A live token resolves to the managed object, and
+        /// a native pointer resolves only when the wrapper cache already knows it. There is no
+        /// meta-object probe for an unknown pointer: validating one would mean dereferencing an
+        /// address the binding cannot prove is Qt memory. A caller that knows the native type
+        /// calls the typed <c>FromHandle</c> itself. A released token and a foreign pointer
+        /// return false instead of being dereferenced.
         /// </summary>
         public static bool TryGetPayload<T>(this IntPtr pointer, out T value) where T : class
         {
@@ -48,8 +50,8 @@ namespace QtSharp.QtCore
             if (ManagedPayload.TryGet(pointer, out object managed))
                 return (value = managed as T) != null;
             // A token whose object was released is tagged, and must stay a miss: handing its
-            // numeric value to the native wrapper lookup (or QObject.FromHandle) would treat an
-            // address that was never memory as one.
+            // numeric value to the native wrapper lookup would treat an address that was never
+            // memory as one.
             if (ManagedPayload.IsToken(pointer))
                 return false;
             if (ApiRuntime.TryGetWrapper(pointer) is T existing)
@@ -57,8 +59,6 @@ namespace QtSharp.QtCore
                 value = existing;
                 return true;
             }
-            if (typeof(QObject).IsAssignableFrom(typeof(T)))
-                return (value = QObject.FromHandle(pointer) as T) != null;
             return false;
         }
 

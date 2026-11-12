@@ -145,10 +145,12 @@ if (index.InternalPointer().TryGetPayload<Node>(out var node))
 
 `ToVoidPointer` stores a bound Qt object's native `Handle` (the pointer Qt itself would use) and
 otherwise allocates a rooted token for the managed object. `TryGetPayload<T>` resolves a live
-token first, then a wrapper already in the identity cache, then (for a `QObject`-derived `T`) the
-wrapper built from the object's meta-object. A pointer this binding did not issue, and a released
-token, are misses; the helper never dereferences a foreign address. `CreateSourceIndex` has the
-same overload for a proxy.
+token first, then a wrapper already in the identity cache. It deliberately does not probe an
+unknown native pointer's meta-object: that would dereference an address the binding cannot prove
+is Qt memory, so a foreign pointer would crash instead of returning false. A caller that knows the
+pointer's native type calls the typed `FromHandle` itself. A pointer this binding did not issue,
+and a released token, are misses; the helper never dereferences a foreign address.
+`CreateSourceIndex` has the same overload for a proxy.
 
 The lifetime rules are the same as Qt's raw pointer rules, with one addition: a managed token
 roots its object, so a token that is never released is a leak. Allocate one token per node, not

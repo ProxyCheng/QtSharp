@@ -104,6 +104,8 @@ public static class VoidPointerApi
             context.Check(index.InternalPointer().TryGetPayload<QStandardItem>(out var same)
                           && ReferenceEquals(same, item),
                 "the same wrapper comes back from a Qt handle");
+            context.Check(!index.InternalPointer().TryGetPayload<QObject>(out _),
+                "a non-QObject Qt pointer is not probed as a QObject");
             context.Check(ManagedPayload.Count == baseline, "a Qt handle allocates no token");
         }
 
@@ -117,12 +119,14 @@ public static class VoidPointerApi
                           && ReferenceEquals(same, qobject),
                 "a QObject payload comes back through the wrapper cache");
 
-            // Force the QObject.FromHandle branch: forget the wrapper, then the only way back is
-            // the meta-object. The native object stays alive because qobject owns it.
+            // An unwrapped pointer has no provenance the helper can verify: it is a miss rather
+            // than a meta-object dereference. The caller that knows the native type can wrap it.
             ApiRuntime.Forget(qobject.Handle, qobject);
-            var rebuilt = qobject.Handle.TryGetPayload<QObject>(out var fromMeta)
-                          && fromMeta != null && fromMeta.Handle == qobject.Handle;
-            context.Check(rebuilt, "an unwrapped QObject is rebuilt from its meta-object");
+            context.Check(!qobject.Handle.TryGetPayload<QObject>(out _),
+                "an unwrapped pointer is not probed as a QObject");
+            var rebuilt = QObject.FromHandle(qobject.Handle);
+            context.Check(rebuilt != null && rebuilt.Handle == qobject.Handle,
+                "the typed FromHandle still wraps a known QObject");
         }
 
         // --- foreign and null pointers are misses, never dereferences
@@ -130,6 +134,8 @@ public static class VoidPointerApi
         var foreign = new IntPtr(0x7FFF_0000_1234);
         context.Check(!foreign.TryGetPayload<object>(out _),
             "a foreign pointer is a miss (no GCHandle, no dereference)");
+        context.Check(!foreign.TryGetPayload<QObject>(out _),
+            "a foreign pointer is not probed as a QObject either");
 
         // --- a proxy has its own internal pointer; mapToSource reaches the source payload
         var proxyNode = new Node();
