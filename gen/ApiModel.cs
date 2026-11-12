@@ -203,6 +203,40 @@ public static class ApiTypes
     public static bool IsOrderedStruct(string name) => OrderedStructs.Contains(name);
 
     /// <summary>
+    /// A Qt view type that is a non-owning span over a value-projected element. Qt declares these
+    /// as small classes in the signature (QModelRoleDataSpan is the first one the binding needs),
+    /// not as containers or as a template specialization: the model vocabulary would otherwise
+    /// reject the parameter and drop every declaration that takes one, which is how multiData was
+    /// lost. A span view is projected to the BCL Span/ReadOnlySpan of its element; the element
+    /// itself is represented by a hand-written managed value type and copied in and out of the
+    /// native span at the call boundary.
+    /// </summary>
+    public sealed record SpanViewType(
+        string CppName, string ElementCpp, string ElementManaged, bool Writable,
+        string AbiType, string Marshaller);
+
+    public static readonly SpanViewType[] SpanViews =
+    {
+        new("QModelRoleDataSpan", "QModelRoleData", "QtSharp.QtCore.QModelRoleData",
+            Writable: true, "QsApiModelRoleDataSpan",
+            "QtSharp.QtCore.QModelRoleDataSpanMarshaller"),
+    };
+
+    public static SpanViewType SpanViewOf(string name)
+    {
+        if (name == null)
+            return null;
+        foreach (var view in SpanViews)
+            if (view.CppName == name)
+                return view;
+        return null;
+    }
+
+    public static bool IsSpanView(string name) => SpanViewOf(name) != null;
+
+    public static string SpanMarshallerOf(string name) => SpanViewOf(name)?.Marshaller;
+
+    /// <summary>
     /// The structs whose C++ type is not spelled by its simple name. QNodeId and QKeyFrame live in
     /// a Qt namespace, and the model's name is the simple one; the table's C++ spellings and the
     /// runtime struct set need the qualified name. The map also tells the struct matcher that these
@@ -317,6 +351,13 @@ public static class ApiTypes
             case "QFunctionPointer":
                 return "QFunctionPointer";
         }
+
+        // A non-owning span view. Its element is a value projection (QModelRoleData), and the
+        // managed shape is the BCL span: writable for a mutable view, read-only otherwise.
+        // A returned span would borrow storage from the call, so only the parameter position is
+        // admitted (SupportedType rejects the return spelling in the extractor).
+        if (SpanViewOf(modelType) is { } spanView)
+            return (spanView.Writable ? "Span<" : "ReadOnlySpan<") + spanView.ElementManaged + ">";
 
         // A generic container: the managed surface is a List of the managed element type
         // (QList<int> -> List<int>, QList<QStandardItem*> -> List<QStandardItem>); the unordered
@@ -1476,6 +1517,10 @@ public static partial class ApiModel
             // address (QLibrary::resolve, QGuiApplication::platformFunction).
             "QFunctionPointer",
         };
+        // The non-owning span views the model maps to a managed Span/ReadOnlySpan. Like the
+        // containers, they are vocabulary entries of their own rather than a root class.
+        foreach (var spanView in ApiTypes.SpanViews)
+            types.Add(spanView.CppName);
         foreach (var root in ActiveRoots)
         {
             // Both spellings: a signature read out of the AST is qualified for Qt3D

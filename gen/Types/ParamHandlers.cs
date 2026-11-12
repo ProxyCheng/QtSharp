@@ -27,6 +27,7 @@ public sealed partial class TypeSystem
         protected string NativeName(string s) => S.NativeName(s);
         protected string CsTypeName(string t) => S.CsTypeName(t);
         protected string ManagedType(string t) => S.ManagedType(t);
+        protected string SpanMarshaller(string t) => S.SpanMarshaller(t);
         protected string NativeParamType(string t) => S.NativeParamType(t);
         protected string CppParamType(string t) => S.CppParamType(t);
         protected string CppArg(string t, string name, string defaultCpp = null) => S.CppArg(t, name, defaultCpp);

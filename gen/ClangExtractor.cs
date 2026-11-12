@@ -1528,7 +1528,10 @@ public static partial class ApiModel
             return ScopeIsPublishable(ScopeOfQualified(flags));
 
         if (SupportedTypes.Contains(name))
-            return true;
+            // A span view borrows its storage from the call. A return would hand the managed
+            // caller a view over a native temporary whose lifetime the binding cannot extend,
+            // so only the parameter position is part of the vocabulary.
+            return !(isReturn && ApiTypes.IsSpanView(name));
 
         var declaration = NoRef(type).CanonicalType.Declaration;
         if (clang.getCursorKind(declaration) != CXCursorKind.CXCursor_EnumDecl)
@@ -2087,6 +2090,10 @@ public static partial class ApiModel
             // build the exact storage type Qt declared).
             if (ps.Any(p => p.Type == null || p.Mode != ParamMode.In
                             || p.Type is "QStringView" or "QAnyStringView"
+                            // A span view has no moc argument storage: the emit side would have
+                            // to build a native array and a two-word span, and no bound signal
+                            // needs one. Calls and virtual overrides carry it instead.
+                            || ApiTypes.IsSpanView(p.Type)
                             || !SupportedType(p.ClangType, isParameter: true)))
                 continue;
             result.Add((match, info.SignalName, ps));

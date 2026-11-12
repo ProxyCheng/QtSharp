@@ -174,8 +174,25 @@ namespace QtSharp.Generator
                 foreach (string line in marshal.Prelude)
                     sb.AppendLine("            " + line);
                 string call = $"ApiNative.{name}_{entry}({string.Join(", ", marshal.Args)})";
-                string body = ret == "void" ? call + ";" : "return " + B.RetToManaged(ret, call) + ";";
-                sb.AppendLine("            " + body);
+                // A by-reference buffer (QModelRoleDataSpan's managed Span) has to copy its
+                // elements back after the call and free the native storage in a finally, exactly
+                // like a class forwarder. The struct emitter used to drop those two phases
+                // because no struct member had needed one before.
+                string body;
+                if (marshal.Postlude.Count == 0)
+                {
+                    body = ret == "void" ? call + ";" : "return " + B.RetToManaged(ret, call) + ";";
+                }
+                else
+                {
+                    var lines = new List<string>();
+                    lines.Add(ret == "void" ? call + ";" : "var __result = " + B.RetToManaged(ret, call) + ";");
+                    lines.AddRange(marshal.Postlude);
+                    if (ret != "void")
+                        lines.Add("return __result;");
+                    body = string.Join("\n", lines);
+                }
+                B.EmitGuarded(sb, "            ", body, marshal.Cleanup);
                 sb.AppendLine("        }");
                 sb.AppendLine();
             }

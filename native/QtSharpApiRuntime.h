@@ -17,6 +17,15 @@
 // compiling against a stale copy of this header.
 typedef void (*QsApiDispatch)(void* userData, int methodId, void** argv);
 
+// The two-word ABI mirror of a span view. The generated glue receives it by value and rebuilds
+// Qt's QModelRoleDataSpan from the pointer and count; the managed side owns the array until the
+// call returns. Keeping the shape here means every module spells the same parameter type.
+struct QsApiModelRoleDataSpan
+{
+    void* data;
+    long long size;
+};
+
 // QUuid is not one of those model structs: it is erased to System.Guid, so the ABI mirror has to
 // match the managed type instead of Qt's spelling. System.Guid is laid out as
 // (int, short, short, byte[8]), little-endian fields - which is exactly QUuid's own layout on the

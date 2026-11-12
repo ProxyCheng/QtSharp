@@ -41,6 +41,7 @@ class in `gen/Types/`, not another branch in every parallel mapping function.
 | an enum or a `QFlags` | a C# enum or flags enum | as its integer |
 | a `std::chrono` duration | `TimeSpan` | nanoseconds on the ABI, converted at the call |
 | `void*` | `IntPtr` | a raw handle with nothing to dereference; an opaque user-data slot may carry a Qt object or a managed token instead (see [opaque pointer payloads](api-guide.md#opaque-pointer-payloads)) |
+| a span view (`QModelRoleDataSpan`) | `Span<E>` (writable) or `ReadOnlySpan<E>` | Qt supplies the requested roles, the callee fills the data, and the data is copied back; parameter-only, because a returned span would borrow the call's storage |
 | a C function type, `ret(*)(T1,T2)` | `Action<...>`/`Func<...,R>` in both positions | a rooted managed thunk, or a wrap of the returned address; see [Function types](#function-types) |
 | `QFunctionPointer` | the `QtSharp.QtCore.QFunctionPointer` struct in both positions | an address carrier: explicit `IntPtr` casts and `As<TDelegate>()` supply the meaning at the call site |
 
@@ -79,6 +80,36 @@ Nesting follows the position, because the managed type decides what can be neste
 
 `QMultiMap`/`QMultiHash` remain unbound: they are different classes with a different key/value
 shape, and no bound API needs them.
+
+## Span views
+
+`QModelRoleDataSpan` is neither a container nor a template specialization: it is a non-owning
+two-word view (`data()` and `size()`) over `QModelRoleData`, which itself is an `int` role and a
+`QVariant`. The extractor used to reject the parameter type and silently drop every declaration
+that took one, which is how `multiData` disappeared from the model. Span views are now a category
+of their own:
+
+- `ApiTypes.SpanViews` names the C++ class, its element and the managed marshaller. The first
+  entry is `QModelRoleDataSpan`, projected to `Span<QModelRoleData>`; `ReadOnlySpan` is the
+  spelling for a future read-only view.
+- `gen/Types/SpanViews.cs` holds the generic type handler and parameter handler. The parameter
+  handler builds a native element array from the requested roles, passes the two-word POD, copies
+  the data the callee filled back after the call and frees the array in a `finally`. Nothing in it
+  is specific to `multiData`.
+- The element projection lives in `runtime/QtCore/QModelRoleData.cs`: a managed
+  `QModelRoleData` (`Role` read-only, `Data` an `object`) plus the native role/data/setData
+  accessors. The native half of the projection is in `native/QtSharpApiRuntime.cpp`.
+- Virtual dispatch is generic too: a span parameter is copied into a managed array before the
+  override runs, and the array is copied back into Qt's span afterwards. This is the same
+  copy-in/copy-out contract as a direct call, and it is why a C# model can override `multiData`
+  with `Span<QModelRoleData>`.
+- A span view is a **parameter-only** spelling. A returned span would borrow storage whose
+  lifetime the binding cannot extend, so the extractor rejects it.
+
+Adding another span view is one registry row plus its element projection; there is no new branch
+in the emitters and no interface-specific code. The same change also fixed a general gap in the
+struct emitter: a runtime struct's method now honors the parameter postlude and cleanup phases
+(the copy-back and the native free), which previously only class wrappers did.
 
 ## Function types
 

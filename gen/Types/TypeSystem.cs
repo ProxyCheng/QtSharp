@@ -348,6 +348,8 @@ public sealed partial class TypeSystem
         public virtual bool IsAssoc(string t) => false;
         public virtual bool IsPair(string t) => false;
         public virtual bool IsOptional(string t) => false;
+        public virtual bool IsSpanView(string t) => false;
+        public virtual string SpanMarshaller(string t) => null;
         public virtual bool IsNativeContainer(string t) => IsSequence(t) || IsAssoc(t) || IsPair(t);
         public virtual bool IsGeneratedHelper(string t) => IsNativeContainer(t) || IsOptional(t);
         public virtual bool IsHandleMarshalled(string t)
@@ -496,6 +498,8 @@ public sealed partial class TypeSystem
     internal bool IsAssocT(string t) => H(t).IsAssoc(t);
     internal bool IsPairT(string t) => H(t).IsPair(t);
     internal bool IsOptionalT(string t) => H(t).IsOptional(t);
+    internal bool IsSpanView(string t) => H(t).IsSpanView(t);
+    internal string SpanMarshaller(string t) => H(t).SpanMarshaller(t);
     internal bool IsByteArrayViewT(string t) => H(t).IsByteArrayView(t);
     internal bool IsTimeSpanT(string t) => H(t).IsTimeSpan(t);
     internal bool IsNativeContainerT(string t) => H(t).IsNativeContainer(t);

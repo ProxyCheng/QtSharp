@@ -2123,6 +2123,8 @@ namespace QtSharp.Generator
         internal bool IsAssocT(string t) => Types.IsAssocT(t);
         internal bool IsPairT(string t) => Types.IsPairT(t);
         internal bool IsOptionalT(string t) => Types.IsOptionalT(t);
+        internal bool IsSpanViewT(string t) => Types.IsSpanView(t);
+        internal string SpanMarshallerT(string t) => Types.SpanMarshaller(t);
         internal bool IsByteArrayViewT(string t) => Types.IsByteArrayViewT(t);
         internal bool IsTimeSpanT(string t) => Types.IsTimeSpanT(t);
         internal bool IsNativeContainerT(string t) => Types.IsNativeContainerT(t);

@@ -4,6 +4,7 @@
 //   * one generic moc-metadata signal forwarder (no per-signal generated glue)
 //   * the QString bridge used by the generated accessors
 
+#include <qabstractitemmodel.h>
 #include <qobject.h>
 #include <qevent.h>
 #include <qmetaobject.h>
@@ -28,12 +29,68 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 #include "QtSharpApiRuntime.h"
 #include "QtSharpApiExport.h"
+
+// ------------------------------------------------------------------ QModelRoleDataSpan
+//
+// QModelRoleData has no default constructor, so the managed side's array is built with
+// placement new and destroyed one element at a time. The span itself owns nothing; these
+// helpers are the only place that knows the element layout, and the generated glue and the
+// dispatch trampoline both call them.
+
+extern "C" QS_API_EXPORT QsApiModelRoleDataSpan qs_api_QModelRoleDataSpan_new(const int* roles, int count)
+{
+    QModelRoleData* data = nullptr;
+    if (count > 0)
+    {
+        data = static_cast<QModelRoleData*>(::operator new(sizeof(QModelRoleData) * size_t(count)));
+        for (int i = 0; i < count; ++i)
+            new (data + i) QModelRoleData(roles[i]);
+    }
+    return QsApiModelRoleDataSpan{ data, count };
+}
+
+extern "C" QS_API_EXPORT void qs_api_QModelRoleDataSpan_free(QsApiModelRoleDataSpan span)
+{
+    for (long long i = 0; i < span.size; ++i)
+        static_cast<QModelRoleData*>(span.data)[i].~QModelRoleData();
+    ::operator delete(span.data);
+}
+
+extern "C" QS_API_EXPORT void* qs_api_QModelRoleDataSpan_data(void* span)
+{
+    return static_cast<QModelRoleDataSpan*>(span)->data();
+}
+
+extern "C" QS_API_EXPORT long long qs_api_QModelRoleDataSpan_size(void* span)
+{
+    return static_cast<QModelRoleDataSpan*>(span)->size();
+}
+
+extern "C" QS_API_EXPORT int qs_api_QModelRoleData_index_role(void* items, int index)
+{
+    return static_cast<QModelRoleData*>(items)[index].role();
+}
+
+extern "C" QS_API_EXPORT const QVariant* qs_api_QModelRoleData_index_data(void* items, int index)
+{
+    return &static_cast<QModelRoleData*>(items)[index].data();
+}
+
+extern "C" QS_API_EXPORT void qs_api_QModelRoleData_index_setData(void* items, int index, const QVariant* value)
+{
+    QModelRoleData& item = static_cast<QModelRoleData*>(items)[index];
+    if (value)
+        item.setData(*value);
+    else
+        item.clearData();
+}
 
 // ------------------------------------------------------------------ QChar Unicode properties
 //

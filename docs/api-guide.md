@@ -162,6 +162,39 @@ This mechanism is only for pointers Qt stores and returns unchanged. Do not pass
 to an API that treats the pointer as memory: the OpenGL buffer entry points, `QMetaType`'s raw
 storage, `QVariant.Data` and `QSharedMemory.Data` are all `IntPtr`, not payload slots.
 
+## Model batch data (multiData)
+
+`QAbstractItemModel::multiData` lets a view ask for several roles in one call. Qt passes a
+`QModelRoleDataSpan`, which the binding projects to `Span<QModelRoleData>`: the requested roles
+are copied into a managed array for the call, and the data the override writes is copied back to
+Qt before the native call returns.
+
+```csharp
+sealed class CachedModel : QAbstractTableModel
+{
+    public override void MultiData(QModelIndex index, Span<QModelRoleData> roles)
+    {
+        for (int i = 0; i < roles.Length; i++)
+            roles[i].Data = Data(index, roles[i].Role);   // Data is writable; Role is not
+    }
+}
+
+var roles = new[] { new QModelRoleData(0), new QModelRoleData(2) };
+model.Index(0, 0).MultiData(roles);
+var display = roles[0].Data;
+```
+
+The default implementation calls `Data(index, role)` for every element, so a model that does not
+override `MultiData` still works. `Role` is read-only because Qt forbids a model to change the
+requested roles; `Data` is an `object` (a `QVariant`) and must be set to `null`/an invalid value
+when the model has no data for that role, otherwise a view can reuse the previous result. The span
+is valid for the call only, including in an override; do not store it. An empty span crosses as a
+null pointer with length zero.
+
+The same mapping is available on `QPersistentModelIndex.MultiData`, and `QStandardItemModel`'s
+native override is reachable through `QModelIndex.MultiData`. `QModelRoleDataSpan` is a
+*parameter-only* spelling: a returned span would borrow storage from the call.
+
 ## JSON collections
 
 `QJsonObject` implements

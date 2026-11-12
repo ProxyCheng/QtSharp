@@ -805,6 +805,19 @@ namespace QtSharp.Generator
                             args.Add($"ApiRuntime.ReadArray<{B.CsTypeName(elem)}>(Marshal.ReadIntPtr(argv, {slot} * IntPtr.Size), {count})");
                             continue;
                         }
+                        // A span view is a borrowed array Qt owns for the duration of the call.
+                        // The managed override sees a Span over a copy; the postlude writes the
+                        // elements it changed back into Qt's span before the native call returns.
+                        if (B.IsSpanViewT(B.PType(p)))
+                        {
+                            string nativeSpan = $"Marshal.ReadIntPtr(argv, {slot} * IntPtr.Size)";
+                            string local = "__span" + slot;
+                            string marshaller = B.SpanMarshallerT(B.PType(p));
+                            prelude.Add($"var {local} = {marshaller}.Read({nativeSpan});");
+                            args.Add(local);
+                            postlude.Add($"{marshaller}.Write({nativeSpan}, {local});");
+                            continue;
+                        }
                         args.Add(B.DispatchRead(B.PType(p), slot));
                     }
                     foreach (string line in prelude)
