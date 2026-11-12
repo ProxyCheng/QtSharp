@@ -167,9 +167,10 @@ storage, `QVariant.Data` and `QSharedMemory.Data` are all `IntPtr`, not payload 
 ## Model batch data (multiData)
 
 `QAbstractItemModel::multiData` lets a view ask for several roles in one call. Qt passes a
-`QModelRoleDataSpan`, which the binding projects to `Span<QModelRoleData>`: the requested roles
-are copied into a managed array for the call, and the data the override writes is copied back to
-Qt before the native call returns.
+`QModelRoleDataSpan`, which the binding projects to `Span<QModelRoleData>`: the span (roles and
+any existing data) is copied into a managed array for the call, and the data the override writes
+is copied back to Qt before the native call returns. The span is in/out; a caller may prefill
+`Data`, and a callee that cannot answer a role must clear it.
 
 ```csharp
 sealed class CachedModel : QAbstractTableModel

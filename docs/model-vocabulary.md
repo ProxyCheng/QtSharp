@@ -41,7 +41,7 @@ class in `gen/Types/`, not another branch in every parallel mapping function.
 | an enum or a `QFlags` | a C# enum or flags enum | as its integer |
 | a `std::chrono` duration | `TimeSpan` | nanoseconds on the ABI, converted at the call |
 | `void*` | `IntPtr` | a raw handle with nothing to dereference; an opaque user-data slot may carry a Qt object or a managed token instead (see [opaque pointer payloads](api-guide.md#opaque-pointer-payloads)) |
-| a span view (`QModelRoleDataSpan`) | `Span<E>` (writable) or `ReadOnlySpan<E>` | Qt supplies the requested roles, the callee fills the data, and the data is copied back; parameter-only, because a returned span would borrow the call's storage |
+| a span view (`QModelRoleDataSpan`) | `Span<E>` (writable) or `ReadOnlySpan<E>` | the span is copied in and out (roles and existing data in, the callee's data back); parameter-only, because a returned span would borrow the call's storage |
 | a C function type, `ret(*)(T1,T2)` | `Action<...>`/`Func<...,R>` in both positions | a rooted managed thunk, or a wrap of the returned address; see [Function types](#function-types) |
 | `QFunctionPointer` | the `QtSharp.QtCore.QFunctionPointer` struct in both positions | an address carrier: explicit `IntPtr` casts and `As<TDelegate>()` supply the meaning at the call site |
 
@@ -93,9 +93,9 @@ of their own:
   entry is `QModelRoleDataSpan`, projected to `Span<QModelRoleData>`; `ReadOnlySpan` is the
   spelling for a future read-only view.
 - `gen/Types/SpanViews.cs` holds the generic type handler and parameter handler. The parameter
-  handler builds a native element array from the requested roles, passes the two-word POD, copies
-  the data the callee filled back after the call and frees the array in a `finally`. Nothing in it
-  is specific to `multiData`.
+  handler builds a native element array from the roles and any existing data, passes the two-word
+  POD, copies the callee's data back after the call and frees the array in a `finally`. Nothing
+  in it is specific to `multiData`.
 - The element projection lives in `runtime/QtCore/QModelRoleData.cs`: a managed
   `QModelRoleData` (`Role` read-only, `Data` an `object`) plus the native role/data/setData
   accessors. The native half of the projection is in `native/QtSharpApiRuntime.cpp`.

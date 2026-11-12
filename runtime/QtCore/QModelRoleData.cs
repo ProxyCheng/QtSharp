@@ -47,9 +47,11 @@ namespace QtSharp.QtCore
     public static class QModelRoleDataSpanMarshaller
     {
         /// <summary>
-        /// Builds a native QModelRoleData array from the managed roles. The returned POD owns
-        /// the array; <see cref="Free"/> must run after the call. Data is not copied in: the
-        /// callee fills it, and <see cref="ReadBack"/> copies it out.
+        /// Builds a native QModelRoleData array from the managed entries. The returned POD owns
+        /// the array; <see cref="Free"/> must run after the call. The requested roles and any
+        /// existing Data are copied in, and <see cref="ReadBack"/> copies the callee's data out.
+        /// The span is in/out: a view may hand the model a span whose entries already carry data,
+        /// and a managed override may fill some entries before chaining to the base.
         /// </summary>
         public static QsApiModelRoleDataSpan New(ReadOnlySpan<QModelRoleData> items)
         {
@@ -58,7 +60,26 @@ namespace QtSharp.QtCore
             var roles = new int[items.Length];
             for (int i = 0; i < items.Length; i++)
                 roles[i] = items[i].Role;
-            return Native.New(roles, roles.Length);
+            var span = Native.New(roles, roles.Length);
+            try
+            {
+                for (int i = 0; i < items.Length; i++)
+                {
+                    if (items[i].Data == null)
+                    {
+                        Native.SetData(span.Data, i, IntPtr.Zero);
+                        continue;
+                    }
+                    using var lease = VariantMarshalling.Value(items[i].Data);
+                    Native.SetData(span.Data, i, lease.Handle);
+                }
+                return span;
+            }
+            catch
+            {
+                Native.Free(span);
+                throw;
+            }
         }
 
         /// <summary>Copies the native QVariant results into the caller's elements.</summary>

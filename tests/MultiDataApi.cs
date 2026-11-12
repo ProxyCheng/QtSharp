@@ -55,6 +55,23 @@ public static class ApiMultiDataDemo
         }
     }
 
+    sealed class IncomingDataModel : QAbstractTableModel
+    {
+        public object Seen;
+
+        public override int RowCount(QModelIndex parent = default) => 1;
+
+        public override int ColumnCount(QModelIndex parent = default) => 1;
+
+        public override object Data(QModelIndex index, int role = default) => null;
+
+        public override void MultiData(QModelIndex index, Span<QModelRoleData> roleDataSpan)
+        {
+            Seen = roleDataSpan[0].Data;
+            roleDataSpan[0].Data = "after";
+        }
+    }
+
     public static int Run(TestContext context)
     {
         // A managed override: the span arrives as a managed Span over a copy, and the values it
@@ -121,6 +138,18 @@ public static class ApiMultiDataDemo
             persistent.MultiData(roles);
             context.Check((string)roles[0].Data == "beta",
                 $"QPersistentModelIndex.multiData reached the model (got '{roles[0].Data}')");
+        }
+
+        // The span is in/out: a caller's existing Data reaches the callee, and the value the
+        // callee writes comes back. This is the same direction pair a view's reused span uses.
+        using (var model = new IncomingDataModel())
+        {
+            var roles = new[] { new QModelRoleData(5) { Data = "before" } };
+            model.Index(0, 0).MultiData(roles);
+            context.Check((string)model.Seen == "before",
+                $"the callee sees the caller's data (got '{model.Seen}')");
+            context.Check((string)roles[0].Data == "after",
+                $"the callee's data is copied back (got '{roles[0].Data}')");
         }
 
         // An empty span is the boundary case: the native side must get a null pointer and zero
