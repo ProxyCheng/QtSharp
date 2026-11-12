@@ -92,6 +92,22 @@ static inline bool QsApiValueEqual(const Pod& a, const Pod& b)
         return std::memcmp(&a, &b, sizeof(Pod)) == 0;
 }
 
+// The strong ordering Qt declares for a value type (QModelIndex's Q_DECLARE_STRONGLY_ORDERED,
+// whose hidden friends never reach the model): one three-way answer, so the generated operators
+// cannot disagree. Only the types ApiTypes lists as ordered are instantiated, and a type without
+// operator< is a compile error at the generated glue rather than a silent fallback.
+template <class T, class Pod>
+static inline int QsApiValueCompare(const Pod& a, const Pod& b)
+{
+    const T lhs = QsApiRawFromPod<T>(a);
+    const T rhs = QsApiRawFromPod<T>(b);
+    if (lhs < rhs)
+        return -1;
+    if (rhs < lhs)
+        return 1;
+    return 0;
+}
+
 // Hashing is Qt's qHash when the type declares one. Otherwise the generator's fallback hashes the
 // POD: the fields the type does have (a field-wise qHashMulti) or its opaque words. It has to be
 // the POD, not the Qt value reconstructed from it - that copy's padding is uninitialised, so

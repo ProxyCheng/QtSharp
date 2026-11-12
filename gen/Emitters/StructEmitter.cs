@@ -35,48 +35,6 @@ namespace QtSharp.Generator
         }
 
 
-        /// <summary>
-        /// The comparison operators the model declares for a value type. C++ declares them as functions
-        /// too, so they arrive here with names like `operator==`, and C# spells them as operators.
-        /// </summary>
-        public List<JsonElement> StructComparisons(string name)
-        {
-            var ops = new List<JsonElement>();
-            if (!B.ModelClassNames.Contains(name))
-                return ops;
-            var cls = B.CoreClassOf(name);
-            if (cls == null || !cls.Value.TryGetProperty("methods", out var ms))
-                return ops;
-            foreach (var m in ms.EnumerateArray())
-                if (ComparisonSymbol(B.Name(m)) != null && B.Params(m).Count == 2)
-                    ops.Add(m);
-            return ops;
-        }
-
-
-        /// <summary>The C# spelling of a comparison the model spells the C++ way, or null.</summary>
-        public string ComparisonSymbol(string modelName) => modelName switch
-        {
-            "operator<" => "<",
-            "operator<=" => "<=",
-            "operator>" => ">",
-            "operator>=" => ">=",
-            _ => null,
-        };
-
-
-        /// <summary>A C identifier for one of them, used in the export and P/Invoke names.</summary>
-        public string ComparisonEntry(JsonElement op) => B.Name(op) switch
-        {
-            "operator==" => "eq",
-            "operator!=" => "ne",
-            "operator<" => "lt",
-            "operator<=" => "le",
-            "operator>" => "gt",
-            "operator>=" => "ge",
-            _ => "cmp",
-        };
-
         public List<(JsonElement Method, string Entry, string Cs)> StructMembers(string name)
         {
             var members = new List<(JsonElement, string, string)>();
@@ -125,16 +83,18 @@ namespace QtSharp.Generator
             var written = B.HandWrittenMembers(name);
             bool handWrittenCtor = written.Contains(name);
             bool hasVariant = B.StructHasVariant(name);
+            bool ordered = ApiTypes.IsOrderedStruct(name);
             // A type whose whole surface is hand-written still gets its constructors generated (the last
             // ones not to be), so the early return has to account for them.
-            if (!hasVariant && members.Count == 0 && (handWrittenCtor || ctors.Count == 0))
+            if (!hasVariant && members.Count == 0 && !ordered && (handWrittenCtor || ctors.Count == 0))
                 return;
             var row = ApiTypes.RuntimeStructOf(name).Value;
             sb.AppendLine();
             sb.AppendLine($"    /// <summary>{name}: {string.Join(", ", row.Types)} fields, Qt's own members forwarded through them.</summary>");
             sb.AppendLine($"    [GeneratedCode(\"qtgen\", \"{BindingModel.GeneratedByVersion}\")]");
             string partial = B.handWrittenParts.Contains(name) ? "partial " : "";
-            sb.AppendLine($"    public {partial}struct {name} : IEquatable<{name}>");
+            string interfaces = ordered ? $", IComparable<{name}>" : "";
+            sb.AppendLine($"    public {partial}struct {name} : IEquatable<{name}>{interfaces}");
             sb.AppendLine("    {");
             // The storage. The field names are the model's, and their order is the POD's, which is Qt's
             // memory order - that is the whole of the C# side of a value type.
@@ -150,6 +110,8 @@ namespace QtSharp.Generator
             {
                 string show = string.Join(", ", row.Fields.Select(f => $"{{_{f}}}"));
                 sb.AppendLine($"        public static bool operator ==({name} a, {name} b) => ApiNative.{name}_valueEq(a, b);");
+                // != is the negation of ==: Qt defines its own operator!= that way (and C++20
+                // rewrites it from ==), so a second native entry could only disagree with the first.
                 sb.AppendLine($"        public static bool operator !=({name} a, {name} b) => !(a == b);");
                 sb.AppendLine($"        public bool Equals({name} other) => ApiNative.{name}_valueEq(this, other);");
                 sb.AppendLine($"        public override bool Equals(object obj) => obj is {name} other && Equals(other);");
@@ -157,15 +119,19 @@ namespace QtSharp.Generator
                 sb.AppendLine($"        public override string ToString() => FormattableString.Invariant($\"{name}({show})\");");
                 sb.AppendLine();
             }
-            // The comparisons Qt declares (`operator==` and the ordering operators are functions in the
-            // model): forwarded, so the answer is Qt's.
-            foreach (var op in StructComparisons(name))
+            if (ordered && !written.Contains("CompareTo"))
             {
-                string symbol = ComparisonSymbol(B.Name(op));
-                sb.AppendLine($"        public static bool operator {symbol}({name} a, {name} b) => ApiNative.{name}_{ComparisonEntry(op)}(a, b);");
-            }
-            if (StructComparisons(name).Count > 0)
+                // Ordering is Qt's too, through one three-way compare: the four operators derive
+                // from it the same way != derives from ==, so no two of them can disagree. Qt 6.8
+                // declares it with Q_DECLARE_STRONGLY_ORDERED_LITERAL_TYPE, whose hidden friends
+                // never reach the model, which is why ApiTypes lists the type as ordered.
+                sb.AppendLine($"        public int CompareTo({name} other) => ApiNative.{name}_compare(this, other);");
+                sb.AppendLine($"        public static bool operator <({name} a, {name} b) => a.CompareTo(b) < 0;");
+                sb.AppendLine($"        public static bool operator <=({name} a, {name} b) => a.CompareTo(b) <= 0;");
+                sb.AppendLine($"        public static bool operator >({name} a, {name} b) => a.CompareTo(b) > 0;");
+                sb.AppendLine($"        public static bool operator >=({name} a, {name} b) => a.CompareTo(b) >= 0;");
                 sb.AppendLine();
+            }
             // The nested types Qt declares on it (QLineF::IntersectionType): the class that would have
             // carried them is not generated, so the struct does.
             B.WriteEnums(sb, name, 2);
@@ -229,13 +195,6 @@ namespace QtSharp.Generator
                     n++;
                 }
             }
-            foreach (var op in StructComparisons(name))
-            {
-                string cmp = ComparisonEntry(op);
-                sb.AppendLine($"        [SuppressUnmanagedCodeSecurity, DllImport(Library, EntryPoint = \"qs_api_{name}_cmp_{cmp}\", CallingConvention = CallingConvention.Cdecl)]");
-                sb.AppendLine("        [return: MarshalAs(UnmanagedType.I1)]");
-                sb.AppendLine($"        internal static extern bool {name}_cmp_{cmp}({name} a, {name} b);");
-            }
             foreach (var (m, entry, cs) in members)
             {
                 var ps = B.Params(m);
@@ -272,6 +231,12 @@ namespace QtSharp.Generator
                 sb.AppendLine();
                 sb.AppendLine($"        [SuppressUnmanagedCodeSecurity, DllImport(Library, EntryPoint = \"qs_api_{name}_valueHash\", CallingConvention = CallingConvention.Cdecl)]");
                 sb.AppendLine($"        internal static extern int {name}_valueHash({name} value);");
+                if (ordered)
+                {
+                    sb.AppendLine();
+                    sb.AppendLine($"        [SuppressUnmanagedCodeSecurity, DllImport(Library, EntryPoint = \"qs_api_{name}_compare\", CallingConvention = CallingConvention.Cdecl)]");
+                    sb.AppendLine($"        internal static extern int {name}_compare({name} a, {name} b);");
+                }
             }
             sb.AppendLine("    }");
         }
@@ -314,21 +279,14 @@ namespace QtSharp.Generator
                     n++;
                 }
             }
-            foreach (var op in StructComparisons(name))
             {
-                string cmp = ComparisonEntry(op);
-                sb.AppendLine($"extern \"C\" QS_API_EXPORT bool qs_api_{name}_cmp_{cmp}({B.StructPod(name)} a, {B.StructPod(name)} b)");
-                sb.AppendLine("{");
-                sb.AppendLine($"    return {B.StructFromPod(name, "a")} {ComparisonSymbol(B.Name(op))} {B.StructFromPod(name, "b")};");
-                sb.AppendLine("}");
-                sb.AppendLine();
-            }
-            {
-                // Equality and hashing belong to Qt. The glue asks the traits in QtSharpApiRuntime.h:
-                // operator== when the type declares one, otherwise the POD bytes; qHash when the type
-                // declares one, otherwise a generated field-wise hash (or, for a type whose opaque
-                // words are all there is, the bytes). The few types whose hash Qt cannot provide or
-                // whose operator== ignores part of the value keep an expression in NativeHashStructs.
+                // Equality, hashing and (for the types ApiTypes lists as ordered) the single
+                // three-way comparison belong to Qt. The glue asks the traits in
+                // QtSharpApiRuntime.h: operator== when the type declares one, otherwise the POD
+                // bytes; qHash when the type declares one, otherwise a generated field-wise hash
+                // (or, for a type whose opaque words are all there is, the bytes). The few types
+                // whose hash Qt cannot provide or whose operator== ignores part of the value keep
+                // an expression in NativeHashStructs.
                 string pod = B.StructPod(name);
                 string cpp = ApiTypes.CppStructName(name);
                 var row = ApiTypes.RuntimeStructOf(name).Value;
@@ -362,6 +320,17 @@ namespace QtSharp.Generator
                 }
                 sb.AppendLine("}");
                 sb.AppendLine();
+                if (ApiTypes.IsOrderedStruct(name))
+                {
+                    // One answer for all four C# operators. Qt 6.8's Q_DECLARE_STRONGLY_ORDERED
+                    // expands to hidden-friend operators the extractor cannot see; the C++17 build
+                    // still has operator<, so the glue compares the two values directly.
+                    sb.AppendLine($"extern \"C\" QS_API_EXPORT int qs_api_{name}_compare({pod} lhs, {pod} rhs)");
+                    sb.AppendLine("{");
+                    sb.AppendLine($"    return QsApiValueCompare<{cpp}>(lhs, rhs);");
+                    sb.AppendLine("}");
+                    sb.AppendLine();
+                }
             }
             if (B.StructHasVariant(name))
             {
