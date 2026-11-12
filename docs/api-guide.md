@@ -99,10 +99,68 @@ Equality and hashing are Qt's: the generated struct calls `operator==`/`qHash` w
 them and falls back to the value's fields (or bytes) when it does not, so `-0.0` vs `0.0`,
 `QTextLength`'s fuzzy comparison and `QColor`'s spec rules are exactly Qt's. The comparison
 crosses the native boundary once per call.
+
+The types Qt gives a strong order (currently `QModelIndex`) also implement
+`IComparable<T>` and `<`/`<=`/`>`/`>=`. All four operators derive from one native three-way
+compare, so they cannot disagree; `!=` is the negation of `==` for the same reason (Qt defines
+its own `operator!=` that way too). The order is Qt's, which for `QModelIndex` is row, column,
+internal id and finally the model pointer.
+
 QMatrix4x4 is the one deliberate hold-out: its non-const `QMatrix4x4*` out parameters need a
 dedicated rule before it can stop being a handle. `QMetaObject` stays a handle too: Qt returns it
 as a `const QMetaObject*` to static data, and the struct-pointer convention would surface that as
 an `IntPtr` instead.
+
+## Opaque pointer payloads
+
+Some Qt signatures take a `void*` whose only contract is "store it and hand it back". A model
+index's internal pointer is the one a C# item model needs: `QAbstractItemModel.CreateIndex`
+writes it and `QModelIndex.InternalPointer` reads it, and Qt never dereferences it. A model can
+therefore keep an object there instead of a side table:
+
+```csharp
+sealed class NodeModel : QAbstractTableModel
+{
+    readonly object[] nodes;
+    readonly Dictionary<object, IntPtr> tokens = new(ReferenceEqualityComparer.Instance);
+
+    public override QModelIndex Index(int row, int column = 0, QModelIndex parent = default)
+    {
+        if (!tokens.TryGetValue(nodes[row], out var token))
+            tokens[nodes[row]] = token = nodes[row].ToVoidPointer();
+        return CreateIndex(row, column, token);
+    }
+
+    public void Release()
+    {
+        foreach (var token in tokens.Values)
+            ManagedPayload.Release(token);
+    }
+}
+
+var index = model.Index(0, 0);
+if (index.InternalPointer().TryGetPayload<Node>(out var node))
+    Use(node);
+```
+
+`ToVoidPointer` stores a bound Qt object's native `Handle` (the pointer Qt itself would use) and
+otherwise allocates a rooted token for the managed object. `TryGetPayload<T>` resolves a live
+token first, then a wrapper already in the identity cache, then (for a `QObject`-derived `T`) the
+wrapper built from the object's meta-object. A pointer this binding did not issue, and a released
+token, are misses; the helper never dereferences a foreign address. `CreateSourceIndex` has the
+same overload for a proxy.
+
+The lifetime rules are the same as Qt's raw pointer rules, with one addition: a managed token
+roots its object, so a token that is never released is a leak. Allocate one token per node, not
+per cell (Qt creates the same index repeatedly), and release it when the node goes away.
+`QModelIndex` does not own the pointer, and `InternalId`/`InternalPointer` share Qt's single
+storage word: a model that stores ids must read `InternalId`, a model that stores payloads must
+read `InternalPointer`, never both. For a proxied index, call `MapToSource` first; the proxy has
+its own internal pointer.
+
+This mechanism is only for pointers Qt stores and returns unchanged. Do not pass a managed token
+to an API that treats the pointer as memory: the OpenGL buffer entry points, `QMetaType`'s raw
+storage, `QVariant.Data` and `QSharedMemory.Data` are all `IntPtr`, not payload slots.
 
 ## JSON collections
 

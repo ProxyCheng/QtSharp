@@ -40,7 +40,7 @@ class in `gen/Types/`, not another branch in every parallel mapping function.
 | a runtime struct (`ApiTypes.RuntimeStructs`: `QPoint`, `QRect`, `QColor`, `QDate`, `QModelIndex`, …) | a C# struct | by value; equality and hashing stay Qt's |
 | an enum or a `QFlags` | a C# enum or flags enum | as its integer |
 | a `std::chrono` duration | `TimeSpan` | nanoseconds on the ABI, converted at the call |
-| `void*` | `IntPtr` | a raw handle with nothing to dereference |
+| `void*` | `IntPtr` | a raw handle with nothing to dereference; an opaque user-data slot may carry a Qt object or a managed token instead (see [opaque pointer payloads](api-guide.md#opaque-pointer-payloads)) |
 | a C function type, `ret(*)(T1,T2)` | `Action<...>`/`Func<...,R>` in both positions | a rooted managed thunk, or a wrap of the returned address; see [Function types](#function-types) |
 | `QFunctionPointer` | the `QtSharp.QtCore.QFunctionPointer` struct in both positions | an address carrier: explicit `IntPtr` casts and `As<TDelegate>()` supply the meaning at the call site |
 
