@@ -753,6 +753,16 @@ namespace QtSharp.Generator
                 sb.AppendLine($"        static void DispatchCore(IntPtr userData, int methodId, IntPtr argv)");
                 sb.AppendLine("        {");
                 sb.AppendLine($"            var target = ({name})GCHandle.FromIntPtr(userData).Target;");
+                // A wrapper Qt already invalidated has no managed override left to run. The native
+                // object can still be alive - Dispose only releases an object we own, and a widget
+                // Qt adopted through setParent survives it - so Qt keeps delivering events to the
+                // vtable hook the constructor installed. Calling the override then reads Handle,
+                // which throws ObjectDisposedException inside Qt's frame: caught and reported by
+                // Dispatch, but an ordinary close should not be a boundary error. Returning keeps
+                // the result at the zero the native override initialised - the same false/0/null
+                // Qt already saw from the throwing path, without the exception on the way there.
+                sb.AppendLine("            if (target is null || !target.IsAlive)");
+                sb.AppendLine("                return;");
                 sb.AppendLine("            switch (methodId)");
                 sb.AppendLine("            {");
                 for (int i = 0; i < virtuals.Count; i++)

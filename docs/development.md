@@ -133,6 +133,48 @@ Use `xvfb-run -a` when a test needs one on a headless machine. `--seconds N` clo
 after N seconds. The test runner lists each scenario's result and retries a failed process once.
 See [conformance coverage](conformance.md) for the example and test groups.
 
+### Race and sanitizer testing
+
+`test-thread-safety` is the race harness for the two native tables behind wrapper lifetime (the
+dynamic meta-objects and the destruction watches). Its threads meet at a barrier, first use the
+same C#-declared signal type at once, then keep creating, emitting and destroying wrappers. A
+clean run does not prove the absence of a race; with the table lock temporarily removed, the same
+test crashed five runs out of five, which is what makes it a regression gate.
+
+Run it more than once with `QTSHARP_STRESS_REPEAT` (default 1, maximum 100). One pass belongs in
+every pull request; a nightly job should use a high value, because every pass is another round of
+interleavings for the watch table and the wrapper cache:
+
+```bash
+QTSHARP_STRESS_REPEAT=50 tests/testapp/bin/Release/net10.0/testapp test-thread-safety
+```
+
+Only the first pass in a process races the one-time meta-object table build (later passes find it
+published). To race that build again, start the process again - a CI loop around the command above
+does both kinds of repeat.
+
+On Linux, the core library can be built with a sanitizer through `build_api.sh`:
+
+```bash
+SANITIZE=thread ./build_api.sh      # ThreadSanitizer: data races in the native code
+SANITIZE=address ./build_api.sh     # AddressSanitizer: overflows and use-after-free
+```
+
+A sanitizer build defaults to `-O1` and adds `-g -fno-omit-frame-pointer`; the runtime options are
+the test environment's:
+
+```bash
+TSAN_OPTIONS=halt_on_error=1 tests/testapp/bin/Release/net10.0/testapp test-thread-safety
+```
+
+Two limits are worth knowing. Only code compiled into `libQtSharp.Api.so` is instrumented - Qt
+itself and the CLR are not - so a report that lands in the runtime is ours to fix, while a race
+inside Qt is invisible to the sanitizer. And TSan's runtime has to initialize before any
+instrumented code runs; when the library is loaded into an uninstrumented .NET host, the runtime
+must be brought up first (for example with `LD_PRELOAD=$(gcc -print-file-name=libtsan.so)`).
+MSVC has no ThreadSanitizer; on Windows, AddressSanitizer or a threading analyzer such as Intel
+Inspector covers the memory-corruption side.
+
 ## Packaging and releases
 
 [pack-qt-binding.ps1](../tools/pack-qt-binding.ps1) creates and checks platform-specific

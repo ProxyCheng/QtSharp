@@ -27,8 +27,10 @@
 #include <private/qmetaobjectbuilder_p.h>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <string>
 #include <unordered_map>
@@ -562,12 +564,14 @@ extern "C" QS_API_EXPORT int qs_api_emit(void* sender, const char* signature, vo
 // a[0] directly), so the managed side is handed that pointer and does its own conversion. `call`
 // is QMetaObject::Call narrowed to the three the table can reach: 0 read, 1 write, 2 reset.
 typedef void (*QsApiMetaPropertyCallback)(void* object, int index, int call, void* value);
-static QsApiMetaPropertyCallback g_metaPropertyCallback = nullptr;
+// Installed lazily by the first C# object that declares a property, then read from whichever
+// thread Qt invokes the meta-object on; hence atomics rather than plain pointers.
+static std::atomic<QsApiMetaPropertyCallback> g_metaPropertyCallback = nullptr;
 
 // A dynamic slot's managed implementation. `args` is moc's argv: args[0] is the return storage
 // (null for a void slot) and args[i + 1] points at the i-th argument's native value.
 typedef void (*QsApiMetaSlotCallback)(void* object, int slotIndex, void** args);
-static QsApiMetaSlotCallback g_metaSlotCallback = nullptr;
+static std::atomic<QsApiMetaSlotCallback> g_metaSlotCallback = nullptr;
 
 // The Q_PROPERTY flags the managed side sends, one bit per QMetaProperty::is*() accessor.
 enum QsApiMetaPropertyFlag : int
@@ -610,23 +614,27 @@ public:
     // the local slots right after them.
     int metaCall(QObject* object, QMetaObject::Call call, int id, void** args) override
     {
+        const QsApiMetaPropertyCallback propertyCallback =
+            g_metaPropertyCallback.load(std::memory_order_acquire);
         if ((call == QMetaObject::ReadProperty || call == QMetaObject::WriteProperty
              || call == QMetaObject::ResetProperty)
-            && id >= m_propertyBase && g_metaPropertyCallback)
+            && id >= m_propertyBase && propertyCallback)
         {
             const int code = call == QMetaObject::WriteProperty ? 1
                            : call == QMetaObject::ResetProperty ? 2
                            : 0;
-            g_metaPropertyCallback(object, id - m_propertyBase, code, args ? args[0] : nullptr);
+            propertyCallback(object, id - m_propertyBase, code, args ? args[0] : nullptr);
             return 0;
         }
-        if (call == QMetaObject::InvokeMetaMethod && m_slotCount > 0 && g_metaSlotCallback)
+        const QsApiMetaSlotCallback slotCallback =
+            g_metaSlotCallback.load(std::memory_order_acquire);
+        if (call == QMetaObject::InvokeMetaMethod && m_slotCount > 0 && slotCallback)
         {
             const QMetaObject* parent = superClass();
             const int local = id - (parent ? parent->methodCount() : 0);
             if (local >= m_signalCount && local < m_signalCount + m_slotCount)
             {
-                g_metaSlotCallback(object, local - m_signalCount, args);
+                slotCallback(object, local - m_signalCount, args);
                 // QMetaMethod::invoke reads the result the way moc's qt_metacall spells it: a
                 // negative value means "handled", anything else means "not handled" and the call
                 // is reported as failed - with the slot already run, the worst kind of wrong.
@@ -644,18 +652,43 @@ private:
     int m_slotCount;
 };
 
+// ------------------------------------------------------------------ process-wide registries
+//
+// The two tables below - the dynamic meta-objects and the destruction watches - are shared by
+// every wrapper in the process. They are written from whichever thread constructs a wrapper and
+// from whichever thread destroys a QObject: usually the GUI thread, but a wrapper's Dispose can
+// run on the .NET finalizer thread, and the delete it performs runs Qt's destructor, the
+// destroyed signal's slot, and that slot's erase right there. std::unordered_map guarantees
+// nothing for any of that, and an unguarded access is exactly the tray crash: one thread's
+// rehash exposes a null bucket pointer to the other thread's traversal.
+//
+// The lock is never held while managed code runs. The managed side has its own lock for these
+// addresses, and a wrapper built through ApiRuntime.Wrap runs its constructor - and therefore
+// qs_api_watch_destroyed - while holding it; a destroy notification in turn calls back into
+// managed code, which takes that same lock. Holding this lock across the callback would nest the
+// two in opposite orders and deadlock. Every callback is therefore invoked after the guard has
+// been released.
+//
+// Deliberately leaked rather than a static object: its destructor would run after the CLR is
+// gone, while Qt is still tearing objects down and their slots are still using the tables.
+static std::mutex& RegistryLock()
+{
+    static std::mutex* lock = new std::mutex;
+    return *lock;
+}
+
 // The meta-object tables are built once per (base, class name, member list) and shared by every
 // instance of the managed type.
 static std::unordered_map<std::string, QMetaObject*> g_dynamicMetaObjects;
 
 extern "C" QS_API_EXPORT void qs_api_set_meta_property_callback(QsApiMetaPropertyCallback callback)
 {
-    g_metaPropertyCallback = callback;
+    g_metaPropertyCallback.store(callback, std::memory_order_release);
 }
 
 extern "C" QS_API_EXPORT void qs_api_set_meta_slot_callback(QsApiMetaSlotCallback callback)
 {
-    g_metaSlotCallback = callback;
+    g_metaSlotCallback.store(callback, std::memory_order_release);
 }
 
 // Installs a meta-object carrying the extra signals, properties and slots. Must be called before
@@ -717,9 +750,17 @@ extern "C" QS_API_EXPORT int qs_api_attach_metaobject(
         key += '\n';
     }
 
-    auto found = g_dynamicMetaObjects.find(key);
-    QMetaObject* built;
-    if (found == g_dynamicMetaObjects.end())
+    // Lookup and publication each take the registry lock; the build does not. A first use of the
+    // same managed type on two threads may therefore build two identical tables, and the loser
+    // adopts the published one (the key is the table's whole identity) and frees its own copy.
+    QMetaObject* built = nullptr;
+    {
+        std::lock_guard<std::mutex> guard(RegistryLock());
+        auto found = g_dynamicMetaObjects.find(key);
+        if (found != g_dynamicMetaObjects.end())
+            built = found->second;
+    }
+    if (!built)
     {
         // Only the members the managed class adds. The base's are reached through superClass(),
         // which is also what makes the offsets line up: QMetaObject::methodOffset() is
@@ -768,12 +809,21 @@ extern "C" QS_API_EXPORT int qs_api_attach_metaobject(
         // Marks the object as already carrying our table (and is what makes the check above a
         // one-time operation).
         builder.addClassInfo("qtsharp-dynamic", "1");
-        built = builder.toMetaObject();
-        g_dynamicMetaObjects[key] = built;
-    }
-    else
-    {
-        built = found->second;
+        QMetaObject* candidate = builder.toMetaObject();
+        std::lock_guard<std::mutex> guard(RegistryLock());
+        auto inserted = g_dynamicMetaObjects.emplace(key, candidate);
+        if (inserted.second)
+        {
+            built = candidate;
+        }
+        else
+        {
+            // Another thread built this table while this one was building it; the two are
+            // interchangeable, so keep the published one and release the unshared copy. The
+            // builder allocates the table with calloc and documents free() as its release.
+            std::free(candidate);
+            built = inserted.first->second;
+        }
     }
 
     // The built table holds only the managed class's own members, so everything at or past the
@@ -1072,10 +1122,13 @@ extern "C" QS_API_EXPORT int qs_api_qmeta_object_invoke(
 // There is deliberately no per-object delegate or GCHandle here: the slot's userData *is* the
 // object address, and Qt frees the slot when it frees the object's connections.
 typedef void (*QsApiDestroyedCallback)(void* object, long long generation);
-static QsApiDestroyedCallback g_destroyedCallback = nullptr;
+// Cleared once at shutdown, while a destroy notification may still be in flight on another
+// thread; the atomic keeps that pair well-defined.
+static std::atomic<QsApiDestroyedCallback> g_destroyedCallback = nullptr;
 // Address -> the generation that was watched there. A native address is not a stable identity (the
 // allocator hands a freed block to the next object), so the generation is what says whether an
-// entry still describes the object being watched.
+// entry still describes the object being watched. Guarded by RegistryLock: the insert runs on the
+// thread that made the wrapper, the erase on the thread that destroyed the object.
 static std::unordered_map<void*, long long> g_watchedObjects;
 
 class QsApiDestroyedSlot : public QtPrivate::QSlotObjectBase
@@ -1097,12 +1150,20 @@ private:
         if (which == Call)
         {
             // The object is being destroyed: unregister before handing the news over - but only if
-            // this watch is still the current one for that address.
-            const auto entry = g_watchedObjects.find(self->m_object);
-            if (entry != g_watchedObjects.end() && entry->second == self->m_generation)
-                g_watchedObjects.erase(entry);
-            if (g_destroyedCallback)
-                g_destroyedCallback(self->m_object, self->m_generation);
+            // this watch is still the current one for that address. The table is shared with the
+            // thread that can be creating wrappers at this very moment, so the erase takes the
+            // registry lock; the callback below is called *after* it is released, because it
+            // enters managed code that takes its own lock and calls back into this runtime.
+            {
+                std::lock_guard<std::mutex> guard(RegistryLock());
+                const auto entry = g_watchedObjects.find(self->m_object);
+                if (entry != g_watchedObjects.end() && entry->second == self->m_generation)
+                    g_watchedObjects.erase(entry);
+            }
+            const QsApiDestroyedCallback callback =
+                g_destroyedCallback.load(std::memory_order_acquire);
+            if (callback)
+                callback(self->m_object, self->m_generation);
         }
         else if (which == Destroy)
         {
@@ -1121,7 +1182,7 @@ private:
 
 extern "C" QS_API_EXPORT void qs_api_set_destroyed_callback(QsApiDestroyedCallback callback)
 {
-    g_destroyedCallback = callback;
+    g_destroyedCallback.store(callback, std::memory_order_release);
 }
 
 // How many objects the runtime is watching. A Qt object costs one entry; a value type (QPointF,
@@ -1130,6 +1191,7 @@ extern "C" QS_API_EXPORT void qs_api_set_destroyed_callback(QsApiDestroyedCallba
 // shape of the leak a sampling chart had.
 extern "C" QS_API_EXPORT int qs_api_watched_count()
 {
+    std::lock_guard<std::mutex> guard(RegistryLock());
     return static_cast<int>(g_watchedObjects.size());
 }
 
@@ -1138,12 +1200,15 @@ extern "C" QS_API_EXPORT int qs_api_watched_count()
 // notification, so a notification that arrives after the address has been reused is recognisable.
 extern "C" QS_API_EXPORT void qs_api_watch_destroyed(void* object, long long generation)
 {
-    if (!object || !g_destroyedCallback)
+    if (!object || !g_destroyedCallback.load(std::memory_order_acquire))
         return;
-    const auto existing = g_watchedObjects.find(object);
-    if (existing != g_watchedObjects.end() && existing->second == generation)
-        return;
-    g_watchedObjects[object] = generation;
+    {
+        std::lock_guard<std::mutex> guard(RegistryLock());
+        const auto existing = g_watchedObjects.find(object);
+        if (existing != g_watchedObjects.end() && existing->second == generation)
+            return;
+        g_watchedObjects[object] = generation;
+    }
 
     auto* sender = static_cast<QObject*>(object);
     const int index = sender->metaObject()->indexOfSignal("destroyed(QObject*)");

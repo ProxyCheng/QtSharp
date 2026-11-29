@@ -209,10 +209,20 @@ namespace QtSharp.QtCore
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         static void Dispatch(IntPtr token, int methodId, IntPtr argv)
         {
-            if (methodId == 0)
-                Invoke(token);
-            else
-                Release(token);
+            // Native calls this from Qt's event loop, and from a functor's destructor for the
+            // release path. An exception leaving an UnmanagedCallersOnly method terminates the
+            // process, so even the token bookkeeping around the user callback is guarded.
+            try
+            {
+                if (methodId == 0)
+                    Invoke(token);
+                else
+                    Release(token);
+            }
+            catch (Exception exception)
+            {
+                ApiRuntime.ReportCallbackException("a Qt functor", exception);
+            }
         }
 
         static void Invoke(IntPtr token)

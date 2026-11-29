@@ -1168,9 +1168,18 @@ namespace QtSharp.Runtime
         [System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
         static void OnDestroyed(IntPtr handle, long generation)
         {
-            // Called from Qt, on whatever thread destroyed the object.
-            lock (gate)
-                HandleDestroyed(handle, generation);
+            // Called from Qt, on whatever thread destroyed the object, inside a C++ destructor.
+            // A managed exception here cannot unwind anywhere - the CLR terminates the process
+            // when one leaves an UnmanagedCallersOnly method - so the notification is guarded.
+            try
+            {
+                lock (gate)
+                    HandleDestroyed(handle, generation);
+            }
+            catch (Exception exception)
+            {
+                ReportCallbackException("a destruction notification", exception);
+            }
         }
 
         static void HandleDestroyed(IntPtr handle, long generation)
@@ -1194,8 +1203,11 @@ namespace QtSharp.Runtime
                 foreach (var (item, recorded) in items)
                     MarkItemDestroyed(item, recorded);
             }
-            // A C#-declared member table is only meaningful while its object is alive.
-            metaByHandle.Remove(handle);
+            // A C#-declared member table is only meaningful while its object is alive. The table
+            // has its own lock (AttachMetaObject and the property callback take it, and neither
+            // takes `gate` while holding it, so the two locks never nest in opposite orders).
+            lock (metaByHandle)
+                metaByHandle.Remove(handle);
         }
 
         static void MarkWrappersDestroyed(IntPtr handle)
@@ -1728,31 +1740,41 @@ namespace QtSharp.Runtime
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         static void OnMetaProperty(IntPtr handle, int index, int call, IntPtr value)
         {
-            MetaObjectSpec spec;
-            lock (metaByHandle)
+            // Native enters here from the dynamic meta-object, inside Qt's own frames. The member
+            // call is guarded below; the lookup is guarded too, because an exception leaving this
+            // method terminates the process (the CLR's rule for UnmanagedCallersOnly).
+            try
             {
-                if (!metaByHandle.TryGetValue(handle, out spec))
+                MetaObjectSpec spec;
+                lock (metaByHandle)
+                {
+                    if (!metaByHandle.TryGetValue(handle, out spec))
+                        return;
+                }
+                if (index < 0 || index >= spec.Properties.Count)
                     return;
+                var target = LookupWrapper(handle);
+                if (target == null)
+                    return;
+                if (call == PropertyWrite)
+                {
+                    try { spec.Properties[index].Set(target, value); }
+                    catch (Exception exception) { ReportCallbackException("a declared property setter", exception); }
+                }
+                else if (call == PropertyReset)
+                {
+                    try { spec.Properties[index].Reset(target); }
+                    catch (Exception exception) { ReportCallbackException("a declared property reset", exception); }
+                }
+                else
+                {
+                    try { spec.Properties[index].Get(target, value); }
+                    catch (Exception exception) { ReportCallbackException("a declared property getter", exception); }
+                }
             }
-            if (index < 0 || index >= spec.Properties.Count)
-                return;
-            var target = LookupWrapper(handle);
-            if (target == null)
-                return;
-            if (call == PropertyWrite)
+            catch (Exception exception)
             {
-                try { spec.Properties[index].Set(target, value); }
-                catch (Exception exception) { ReportCallbackException("a declared property setter", exception); }
-            }
-            else if (call == PropertyReset)
-            {
-                try { spec.Properties[index].Reset(target); }
-                catch (Exception exception) { ReportCallbackException("a declared property reset", exception); }
-            }
-            else
-            {
-                try { spec.Properties[index].Get(target, value); }
-                catch (Exception exception) { ReportCallbackException("a declared property getter", exception); }
+                ReportCallbackException("a declared property", exception);
             }
         }
 
@@ -1763,34 +1785,43 @@ namespace QtSharp.Runtime
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         static void OnMetaSlot(IntPtr handle, int slotIndex, IntPtr args)
         {
-            var target = LookupWrapper(handle);
-            if (target == null)
-                return;
-            var slots = SlotTable(target.GetType());
-            if (slots == null || slotIndex < 0 || slotIndex >= slots.Length)
-                return;
-            var slot = slots[slotIndex];
-            if (args == IntPtr.Zero && (slot.Parameters.Length > 0 || slot.ReturnTypeName != null))
-                return;
-
+            // Same boundary as OnMetaProperty: everything, including the wrapper lookup, stays
+            // inside the try - an exception leaving an UnmanagedCallersOnly method kills the process.
             try
             {
-                var values = new object[slot.Parameters.Length];
-                for (int i = 0; i < values.Length; i++)
-                    values[i] = MetaType.ReadValue(slot.Parameters[i],
-                        Marshal.ReadIntPtr(args, (i + 1) * IntPtr.Size));
-                object result = slot.Method.Invoke(target, values);
-                if (slot.ReturnTypeName == null)
+                var target = LookupWrapper(handle);
+                if (target == null)
                     return;
-                IntPtr destination = Marshal.ReadIntPtr(args, 0);
-                if (destination != IntPtr.Zero)
-                    MetaType.Write(slot.ReturnTypeName, destination, result);
-            }
-            catch (TargetInvocationException exception) when (exception.InnerException != null)
-            {
-                // Qt called this from inside its C++ frames; see ReportCallbackException. The
-                // return storage stays as Qt initialised it.
-                ReportCallbackException("a declared slot", exception.InnerException);
+                var slots = SlotTable(target.GetType());
+                if (slots == null || slotIndex < 0 || slotIndex >= slots.Length)
+                    return;
+                var slot = slots[slotIndex];
+                if (args == IntPtr.Zero && (slot.Parameters.Length > 0 || slot.ReturnTypeName != null))
+                    return;
+
+                try
+                {
+                    var values = new object[slot.Parameters.Length];
+                    for (int i = 0; i < values.Length; i++)
+                        values[i] = MetaType.ReadValue(slot.Parameters[i],
+                            Marshal.ReadIntPtr(args, (i + 1) * IntPtr.Size));
+                    object result = slot.Method.Invoke(target, values);
+                    if (slot.ReturnTypeName == null)
+                        return;
+                    IntPtr destination = Marshal.ReadIntPtr(args, 0);
+                    if (destination != IntPtr.Zero)
+                        MetaType.Write(slot.ReturnTypeName, destination, result);
+                }
+                catch (TargetInvocationException exception) when (exception.InnerException != null)
+                {
+                    // Qt called this from inside its C++ frames; see ReportCallbackException. The
+                    // return storage stays as Qt initialised it.
+                    ReportCallbackException("a declared slot", exception.InnerException);
+                }
+                catch (Exception exception)
+                {
+                    ReportCallbackException("a declared slot", exception);
+                }
             }
             catch (Exception exception)
             {
@@ -1811,11 +1842,20 @@ namespace QtSharp.Runtime
 
         internal static object LookupWrapper(IntPtr handle)
         {
-            if (wrappers.TryGetValue(handle, out var list))
-                for (int i = list.Count - 1; i >= 0; i--)
-                    if (list[i].Target is object alive)
-                        return alive;
-            return null;
+            if (handle == IntPtr.Zero)
+                return null;
+            // Native calls this from a signal, a declared slot or a property access - on whichever
+            // thread Qt is on - while the finalizer thread may be disposing a wrapper and Forget is
+            // mutating the same dictionaries. A read racing that write does not merely return stale
+            // data: it can throw, and the throw would leave through the native frame that called us.
+            lock (gate)
+            {
+                if (wrappers.TryGetValue(handle, out var list))
+                    for (int i = list.Count - 1; i >= 0; i--)
+                        if (list[i].Target is object alive)
+                            return alive;
+                return null;
+            }
         }
 
         /// <summary>

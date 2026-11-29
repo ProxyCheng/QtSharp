@@ -95,6 +95,33 @@ public static class ApiExceptionsDemo
                 context.Check(lastWhat == "a virtual override", $"and attributed to the override (got '{lastWhat}')");
                 context.Check(thrower.IsAlive, "the widget that threw is still usable");
             }
+
+            // ---------------------------------------- an event after the wrapper was disposed
+            // Dispose is not the same as "the native object is gone": a widget Qt adopted through
+            // setParent keeps living, so Qt keeps delivering events to the vtable hook the
+            // constructor installed. There is no managed override left to run, and calling one
+            // anyway reads Handle, which throws ObjectDisposedException inside Qt's frame - caught
+            // and reported, but an ordinary close should not be a boundary error. Dispatch refuses
+            // the event instead.
+            reported = 0;
+            var adopter = new QWidget();
+            var adopted = new QWidget(adopter);
+            adopted.Show();
+            QCoreApplication.ProcessEvents();
+            IntPtr adoptedHandle = adopted.Handle;
+            adopted.Dispose();                  // parented: the native widget survives the wrapper
+            QCoreApplication.ProcessEvents();
+            ApiRuntime.SendMousePress(adoptedHandle, 5, 5);
+            ApiRuntime.SendMouseRelease(adoptedHandle, 5, 5);
+            QCoreApplication.ProcessEvents();
+            context.Check(reported == 0,
+                $"an event delivered to a disposed wrapper is not a boundary error (got {reported})");
+            context.Check(!adopted.IsAlive, "and the disposed wrapper stays dead");
+            var stillThere = QWidget.FromHandle(adoptedHandle);
+            context.Check(stillThere != null && stillThere.IsAlive,
+                "while the widget Qt adopted is still alive (Dispose must not have deleted it)");
+            adopter.Dispose();                  // takes the adopted widget with it
+            context.Check(!stillThere.IsAlive, "and the parent's destruction still reaches it");
         }
         finally
         {

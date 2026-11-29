@@ -267,26 +267,28 @@ namespace QtSharp.QtCore
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         static void Dispatch(IntPtr token, int methodId, IntPtr argv)
         {
-            GCHandle handle = GCHandle.FromIntPtr(token);
-            var work = (Work)handle.Target;
-            try { handle.Free(); } catch (InvalidOperationException) { }
-
-            if (methodId == 0)
+            // Native calls this from Qt's event loop or its teardown. Everything - the token
+            // bookkeeping included - stays inside the guard: an exception leaving this method
+            // terminates the process rather than unwinding into Qt's C++ frames.
+            try
             {
-                try
+                GCHandle handle = GCHandle.FromIntPtr(token);
+                var work = (Work)handle.Target;
+                try { handle.Free(); } catch (InvalidOperationException) { }
+
+                if (methodId == 0)
                 {
                     work.Run();
+                    return;
                 }
-                catch (Exception exception)
-                {
-                    // A managed exception must not unwind into Qt's C++ frames.
-                    ApiRuntime.ReportCallbackException("a queued invocation", exception);
-                }
-                return;
-            }
 
-            // Qt refused the invocation or destroyed the context first: the callback never runs.
-            work.Dropped?.Invoke();
+                // Qt refused the invocation or destroyed the context first: the callback never runs.
+                work.Dropped?.Invoke();
+            }
+            catch (Exception exception)
+            {
+                ApiRuntime.ReportCallbackException("a queued invocation", exception);
+            }
         }
 
         sealed class Work
@@ -318,24 +320,26 @@ namespace QtSharp.QtCore
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         static void Dispatch(IntPtr token, int methodId, IntPtr argv)
         {
-            GCHandle handle = GCHandle.FromIntPtr(token);
-            var work = (ThreadPoolWork)handle.Target;
-            try { handle.Free(); } catch (InvalidOperationException) { }
-
-            if (methodId == 0)
+            // Same contract as QueuedInvocation.Dispatch: no managed exception may leave here,
+            // whichever thread the pool or Qt's teardown reaches it on.
+            try
             {
-                try
+                GCHandle handle = GCHandle.FromIntPtr(token);
+                var work = (ThreadPoolWork)handle.Target;
+                try { handle.Free(); } catch (InvalidOperationException) { }
+
+                if (methodId == 0)
                 {
                     work.Run();
+                    return;
                 }
-                catch (Exception exception)
-                {
-                    ApiRuntime.ReportCallbackException("a thread-pool task", exception);
-                }
-                return;
-            }
 
-            work.Discarded();
+                work.Discarded();
+            }
+            catch (Exception exception)
+            {
+                ApiRuntime.ReportCallbackException("a thread-pool task", exception);
+            }
         }
     }
 

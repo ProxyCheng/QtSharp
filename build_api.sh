@@ -10,6 +10,10 @@
 #   CXX          the C++ compiler                           default: g++
 #   OPT          the optimisation flags                     default: -O2 (CI may use -O1)
 #   QT_VER       the include/QtCore/<version> folder        default: discovered
+#   SANITIZE     thread / address                           default: unset (a plain build)
+#                Builds the core library with that sanitizer. The instrumented shared object is
+#                for native analysis and the race test; see docs/development.md, "Race and
+#                sanitizer testing", for the runtime options each sanitizer needs.
 #
 # The shared object is linked with an $ORIGIN/lib rpath: the Qt libraries are deployed under lib/
 # next to the application (see QtSharp.Api.props and the packages' buildTransitive), so no
@@ -35,7 +39,13 @@ if [ ! -f "$QT_DIR/include/QtCore/qobject.h" ] && [ -f "$root/out/qt-kit/kit/inc
     QT_DIR="$root/out/qt-kit/kit"
 fi
 CXX="${CXX:-g++}"
-OPT="${OPT:--O2}"
+SANITIZE="${SANITIZE:-}"
+# A sanitizer build trades optimisation for accurate stacks; callers may still spell OPT out.
+if [ -n "$SANITIZE" ] && [ -z "${OPT:-}" ]; then
+    OPT="-O1"
+else
+    OPT="${OPT:--O2}"
+fi
 QT_INC="$QT_DIR/include"
 QT_LIB="$QT_DIR/lib"
 OUT="$root/out/api"
@@ -80,11 +90,22 @@ libs=(
     -lQt6PrintSupport -lQt6OpenGL -lQt6OpenGLWidgets
 )
 
+# The sanitizer flag belongs on the link line too: it is what pulls the runtime (libtsan/libasan)
+# in. Frame pointers keep the reports readable through Qt's own frames.
+sanitizer=()
+if [ -n "$SANITIZE" ]; then
+    sanitizer=("-fsanitize=$SANITIZE" "-fno-omit-frame-pointer" "-g")
+fi
+
 echo "[build_api] Qt kit: $QT_DIR (QtCore $QT_VER)"
+if [ -n "$SANITIZE" ]; then
+    echo "[build_api] sanitizer: $SANITIZE (runtime options are the test environment's - e.g. TSAN_OPTIONS=halt_on_error=1)"
+fi
 echo "[build_api] compiling native/QtSharpApiRuntime.cpp + out/api/QtSharp.Api.native.cpp"
 
 "$CXX" -std=c++17 "$OPT" -Wall -Wextra -Werror \
     -Wno-deprecated-declarations -Wno-uninitialized -Wno-maybe-uninitialized \
+    "${sanitizer[@]}" \
     -shared -fPIC -pthread -fvisibility=hidden \
     -DQT_NO_DEBUG \
     -Wl,-z,defs -Wl,-rpath-link,"$QT_LIB" \
