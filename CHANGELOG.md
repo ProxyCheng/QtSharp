@@ -4,6 +4,52 @@ All notable changes to QtSharp will be documented here.
 
 The project is pre-1.0, so APIs and package layouts may change between releases.
 
+## 0.29.0 - 2026-11-29
+
+- **An opaque `void*` slot can carry a managed object.** Qt's model indexes are the case that
+  needs it: `QAbstractItemModel.CreateIndex`/`CreateSourceIndex` take an internal pointer and hand
+  it back unchanged, which a C# model fills with a node. `ManagedPayload` turns a managed object
+  into a monotonic tagged token (never a reused GCHandle address), and the `VoidPointerInterop`
+  extensions add `CreateIndex`/`CreateSourceIndex` overloads and a `TryGetPayload` that resolves a
+  token, a cached wrapper or a QObject built from its meta-object. A foreign pointer and a released
+  token are misses and are never dereferenced; the API guide documents the one-token-per-node
+  lifetime rule.
+- **`multiData` is bound, and span views are part of the model vocabulary.** `QModelRoleDataSpan`
+  is a non-owning view over `QModelRoleData`, not a container, so the extractor used to drop every
+  declaration that took one - which is how `multiData` disappeared. Span views now have a registry
+  row (the C++ view, its element and the managed marshaller) and a generic handler, and
+  `QModelIndex`, `QPersistentModelIndex`, `QAbstractItemModel` and `QStandardItemModel` publish
+  `multiData` as `Span<QModelRoleData>`. The view is in/out: incoming entries' data is copied into
+  the native array and written back after the call, for a managed override and for the base chain
+  alike.
+- **`QModelIndex` implements `IComparable<QModelIndex>` and Qt's four ordering operators.** The
+  operators are hidden friends declared with `Q_DECLARE_STRONGLY_ORDERED`, so the extracted model
+  never saw them. `ApiTypes.OrderedStructs` records the value types Qt orders, and the generated
+  operators are driven by one native three-way compare; `!=` is the negation of `==`, as in Qt.
+- **The generator is one `qtgen` project.** The `gen-next` rewrite is folded into `gen/`; the old
+  `ApiCodeGen`, its emitters and its generated-file helpers are gone. One executable runs model
+  extraction, the split and code generation, and the scripts, CI and docs point at the merged
+  layout.
+- **Wrapper lifetime is safe across threads.** Wrapper construction and destruction run on
+  different threads - a finalizer can dispose a wrapper while Qt is still delivering events - and
+  the two process-wide tables (the dynamic meta-objects and the destruction watches) were
+  unguarded `std::unordered_map`s. Both are now serialized by one runtime lock with the destroyed
+  callback invoked after it is released, and the lazily installed callback pointers are atomic.
+  The managed wrapper cache is read under the same gate, and every native-to-managed entry point
+  catches at the boundary: an exception leaving an `UnmanagedCallersOnly` method terminates the
+  process. A virtual Qt dispatches to a wrapper that is already invalidated is refused instead of
+  throwing `ObjectDisposedException` inside Qt's frame. `test-thread-safety` is the regression
+  test - it reproduces both races against the old runtime - and `QTSHARP_STRESS_REPEAT` repeats
+  the storm, while `SANITIZE=thread|address` builds the native library for sanitizer analysis.
+- **`TryGetPayload` does not dereference a foreign pointer.** A QObject-derived `T` used to fall
+  through to `QObject.FromHandle`, which reads the meta-object of an address the binding cannot
+  prove is Qt memory. Only rooted tokens and wrappers already in the identity cache resolve now.
+- **Incoming role data survives `multiData`.** The marshaller built the native span from the
+  requested roles only, so data a view (or a managed override) wrote into the incoming entries was
+  dropped before the callee saw it.
+- **`QPrinter::supportedPaperSources` is not published on non-Windows builds.** It is declared
+  only under `Q_OS_WIN`, so emitting its forwarder broke the Linux native compile.
+
 ## 0.28.0 - 2026-11-08
 
 - **`QList` and `QStringList` surface as `List<T>`.** Returns are a mutable `List<T>` snapshot; a
