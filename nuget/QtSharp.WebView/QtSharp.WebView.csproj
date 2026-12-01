@@ -43,7 +43,7 @@
   <ItemGroup>
     <!-- PrivateAssets=none: the WebView2 package's build assets carry WebView2Loader.dll into the
          consumer's output, so the dependency must flow with its Build assets, not only its lib. -->
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" PrivateAssets="none" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" PrivateAssets="none" />
   </ItemGroup>
 
   <ItemGroup>
