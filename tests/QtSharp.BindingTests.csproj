@@ -50,7 +50,7 @@
   <ItemGroup>
     <!-- The SQL-provider the substitute test uses; the package itself only depends on
          System.Data.Common. -->
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.14" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />
   </ItemGroup>
 
 </Project>
