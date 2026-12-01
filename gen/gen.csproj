@@ -29,7 +29,7 @@
     <!-- The replacement front end: libclang through ClangSharp. See ClangExtractor.cs. The native
          libclang comes from the host's runtime package; `codegen` (which reads a checked-in model)
          never loads it, so a Linux build only needs it for `extract`. -->
-    <PackageReference Include="ClangSharp" Version="21.1.8.4" />
+    <PackageReference Include="ClangSharp" Version="23.1.5" />
     <PackageReference Include="libClangSharp.runtime.win-x64" Version="21.1.8.2" Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
     <PackageReference Include="libClangSharp.runtime.linux-x64" Version="21.1.8.2" Condition="$([MSBuild]::IsOSPlatform('Linux'))" />
   </ItemGroup>
